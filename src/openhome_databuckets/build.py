@@ -1,0 +1,349 @@
+"""The monthly build: from an AnonyMate population to the bucket files.
+
+1. :func:`fetch_package` downloads AnonyMate's published data package (no EP-Online in it) and
+   checks it against its manifest; :func:`install_package` turns it into a population with
+   AnonyMate itself, so every input is what AnonyMate uses.
+2. :func:`build` reads the population in batches, computes the signature with AnonyMate
+   (``signature.compute(..., "passend", detail=True)``, the same code the app's fixtures come
+   from), adds the grid operator, the formulas, and the bucket of every dwelling, and writes the
+   layers per bucket (see :mod:`openhome_databuckets.columns`).
+3. The files of each layer are padded to one size, and ``manifest.json`` names every file with
+   its size and sha256, the sources and their dates, the partition and the label switch.
+
+Memory stays bounded: one batch at a time, and per bucket the parts are joined at the end.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import urllib.request
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from . import columns as cols
+from . import formulas, pad
+from .config import LABEL_SWITCH_ENV, label_switch
+from .util import sha256_file
+from .gridoperator import GridOperators
+from .partition import RESOLUTION, Lookup, cells_from_counts, make_partition, read_partition
+from .partition import report as partition_report
+from .partition import write_partition, LANDSDEEL
+
+ANONYMATE_RELEASE = "https://github.com/anonymate-nl/anonymate/releases/download/datapakket/"
+PACKAGE = "anonymate-datapakket.zip"
+SIGNATURE_METHOD = "passend"
+FORMAT_VERSION = 1
+
+ATTRIBUTION = """\
+# Sources and attribution
+
+These files are an edited extract (bewerkte uitsnede) of open data:
+
+- **BAG** (Basisregistratie Adressen en Gebouwen), Kadaster, CC0.
+- **3DBAG** by TU Delft and 3DGI, CC BY 4.0 (https://3dbag.nl). Edited extract: figures per
+  building, derived values and façade areas; no geometry.
+- **Netbeheergebieden elektriciteit**, Stichting Mijn Aansluiting, Public Domain Mark 1.0.
+- The heat signature and the derived dwelling type are computed with **AnonyMate** (EUPL-1.2,
+  https://github.com/anonymate-nl/anonymate) from the sources above.
+
+No data from EP-Online (energy labels) is in these files unless `manifest.json` says
+`"label_switch": true`.
+"""
+
+
+# --- 1. the population ------------------------------------------------------------------------
+
+def fetch_package(work: Path, base_url: str = ANONYMATE_RELEASE, progress=print) -> Path:
+    """Download AnonyMate's data package and its manifest into ``work``; checked."""
+    from anonymate import datapakket
+    from anonymate.store import download
+    work.mkdir(parents=True, exist_ok=True)
+    manifest = work / "anonymate-manifest.json"
+    with urllib.request.urlopen(base_url + "manifest.json", timeout=120) as r:  # noqa: S310
+        manifest.write_bytes(r.read())
+    zip_path = work / PACKAGE
+    if zip_path.exists():
+        try:
+            datapakket.verify(zip_path, manifest)
+            return zip_path
+        except ValueError:
+            zip_path.unlink()
+    download(base_url + PACKAGE, zip_path, progress=progress)
+    datapakket.verify(zip_path, manifest)
+    return zip_path
+
+
+def install_package(zip_path: Path, store_dir: Path, progress=print) -> Path:
+    """The population of the package, made by AnonyMate in its own store (``store_dir``)."""
+    from anonymate import datapakket
+    from anonymate.store import Store
+    store = Store.open(store_dir)
+    store.raw.mkdir(parents=True, exist_ok=True)
+    return datapakket.install(zip_path, store, progress=progress)
+
+
+def anonymate_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("anonymate")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+# --- 2. the partition -------------------------------------------------------------------------
+
+def _batches(population: Path, columns: list[str] | None = None, batch_rows: int = 250_000):
+    f = pq.ParquetFile(population)
+    try:
+        have = set(f.schema_arrow.names)
+        use = [c for c in columns if c in have] if columns else None
+        for b in f.iter_batches(batch_size=batch_rows, columns=use):
+            yield b.to_pandas()
+    finally:
+        f.close()
+
+
+def _cells(df: pd.DataFrame) -> pd.Series:
+    col = f"h3_r{RESOLUTION}__str"
+    if col in df:
+        return df[col].astype("string")
+    import h3
+    return pd.Series([h3.latlng_to_cell(a, b, RESOLUTION) if np.isfinite(a) and np.isfinite(b)
+                      else None for a, b in zip(df["lat__degN"], df["lon__degE"])],
+                     index=df.index, dtype="string")
+
+
+def count(population: Path, batch_rows: int = 250_000):
+    """Dwellings and landsdelen per cell, and cells per postcode, in one pass."""
+    counts: Counter = Counter()
+    regions: dict[str, Counter] = defaultdict(Counter)
+    pc6_cells: dict[str, Counter] = defaultdict(Counter)
+    need = ["postcode6__str", "provincie__cat", "lat__degN", "lon__degE", f"h3_r{RESOLUTION}__str"]
+    for df in _batches(population, need, batch_rows):
+        cell = _cells(df)
+        ok = cell.notna()
+        for c, n in cell[ok].value_counts().items():
+            counts[c] += int(n)
+        region = df.get("provincie__cat", pd.Series(index=df.index, dtype="string")).map(LANDSDEEL)
+        for (c, r), n in pd.DataFrame({"c": cell, "r": region})[ok & region.notna()] \
+                .value_counts().items():
+            regions[c][r] += int(n)
+        pc = df["postcode6__str"].astype("string")
+        for (p, c), n in pd.DataFrame({"p": pc, "c": cell})[ok & pc.notna()] \
+                .value_counts().items():
+            pc6_cells[p][c] += int(n)
+    return counts, regions, pc6_cells
+
+
+def create_partition(population: Path, path: Path, progress=print) -> dict:
+    """Make the partition table from a population (once; it is then kept under version)."""
+    counts, regions, _ = count(population)
+    cells = cells_from_counts(counts, regions)
+    assign = make_partition(cells)
+    write_partition(assign, path, cells)
+    rep = partition_report(assign, cells)
+    progress(f"partition: {rep}")
+    return rep
+
+
+# --- 3. the build -----------------------------------------------------------------------------
+
+def needed_columns() -> list[str]:
+    """The population columns the build reads: the layers' own, and the signature's inputs."""
+    from anonymate.signature import INPUT
+    want = set(INPUT) | {f"h3_r{RESOLUTION}__str", "provincie__cat", "woningtype_bron__cat",
+                         "pand_vbo__0"}
+    for layer in (cols.BUCKET, cols.INPUTS, cols.BUILDINGS):
+        want |= set(layer)
+    for f in formulas.FORMULAS:
+        want |= set(f.inputs)
+    return sorted(want)
+
+
+def _signature(df: pd.DataFrame, with_label: bool) -> pd.DataFrame:
+    from anonymate import signature
+    inputs = df.copy()
+    if not with_label:
+        # nothing from the label: the dwelling type from the shape only (flats from the BAG),
+        # as in AnonyMate's own data package
+        vbo = pd.to_numeric(inputs.get("pand_vbo__0", inputs.get("pand_woningen__0")),
+                            errors="coerce")
+        inputs["woningtype__cat"] = np.where(vbo > 1, "appartement", None)
+        for c in ("energielabel__cat", "energie_index__0", "compactheid__m2_m_2",
+                  "label_oppervlakte__m2", "warmtebehoefte__kWh_m_2_a_1", "nta8800__bool"):
+            inputs[c] = None
+    return signature.compute(inputs, SIGNATURE_METHOD, detail=True)
+
+
+def _layer_frames(df: pd.DataFrame, sig: pd.DataFrame, grid: GridOperators,
+                  sig_label: pd.DataFrame | None) -> dict[str, pd.DataFrame]:
+    df = df.copy()
+    for c in ("lat__degN", "lon__degE"):
+        df[c] = df[c].round(5)
+    df["netbeheerder_elektriciteit__cat"] = grid.lookup(df["lat__degN"], df["lon__degE"])
+    res = sig.set_index(df.index)
+    for c in ("H__W_K_1", "C__Wh_K_1", "Asol__m2", "Ainf__cm2", "qv10__dm3_s_1_m_2"):
+        df[c] = res[c].astype("float64")
+    for f in formulas.FORMULAS:
+        df[f.name] = f.compute(df)
+    bucket_cols = [c for c in list(cols.BUCKET) + list(formulas.columns()) if c in df]
+    detail = res[[c for c in cols.SIGNATURE_DETAIL if c in res]]
+    inputs = pd.concat([df[[c for c in cols.INPUTS if c in df]], detail], axis=1)
+    inputs = inputs.loc[:, ~inputs.columns.duplicated()]
+    buildings = df[[c for c in cols.BUILDINGS if c in df]]
+    out = {"bucket": df[bucket_cols], "inputs": inputs, "buildings": buildings}
+    if sig_label is not None:
+        lab = sig_label.set_index(df.index)
+        label = pd.DataFrame({"vbo_id__str": df["vbo_id__str"]})
+        for c in ("energielabel__cat", "energie_index__0", "compactheid__m2_m_2",
+                  "label_oppervlakte__m2", "warmtebehoefte__kWh_m_2_a_1", "nta8800__bool"):
+            if c in df:
+                label[c] = df[c]
+        if "woningtype_bron__cat" in df:
+            label["woningtype_label__cat"] = df["woningtype__cat"].where(
+                df["woningtype_bron__cat"] == "ep-online")
+        for src, dst in (("H__W_K_1", "H_label__W_K_1"), ("C__Wh_K_1", "C_label__Wh_K_1"),
+                         ("Asol__m2", "Asol_label__m2"), ("Ainf__cm2", "Ainf_label__cm2"),
+                         ("qv10__dm3_s_1_m_2", "qv10_label__dm3_s_1_m_2")):
+            label[dst] = lab[src].astype("float64")
+        out["label"] = label
+    for layer, frame in out.items():
+        allowed = list(cols.LAYERS[layer]) + (list(formulas.columns()) if layer == "bucket" else [])
+        unknown = [c for c in frame.columns if c not in allowed]
+        if unknown:
+            raise cols.ColumnError(f"{layer}: columns not on the list: {unknown}")
+        cols.check_layer(layer, [c for c in frame.columns if c not in formulas.columns()])
+    return out
+
+
+def _sort_key(df: pd.DataFrame) -> list[str]:
+    return [c for c in ("postcode6__str", "huisnummer_int", "huisletter__str", "toevoeging__str",
+                        "vbo_id__str", "pand_id__str") if c in df]
+
+
+def _finish(parts: list[Path], dest: Path, layer: str) -> int:
+    tables = [pq.read_table(p) for p in parts]
+    table = pa.concat_tables(tables, promote_options="default")
+    df = table.to_pandas()
+    if layer == "buildings":
+        df = df.drop_duplicates("pand_id__str")
+    if "huisnummer__str" in df:
+        df["huisnummer_int"] = pd.to_numeric(df["huisnummer__str"], errors="coerce")
+    df = df.sort_values(_sort_key(df), kind="stable").drop(columns=["huisnummer_int"],
+                                                           errors="ignore")
+    out = pa.Table.from_pandas(df, preserve_index=False)
+    pq.write_table(out, dest, compression="zstd", row_group_size=64_000)
+    return out.num_rows
+
+
+def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: Path,
+          sources: dict | None = None, month: str | None = None, batch_rows: int = 100_000,
+          with_label: bool | None = None, progress=print) -> dict:
+    """Write the bucket files of one month into ``out_dir`` (``out_dir`` must not exist)."""
+    with_label = label_switch() if with_label is None else with_label
+    if out_dir.exists():
+        raise FileExistsError(f"{out_dir} exists already")
+    work = out_dir.with_name(out_dir.name + ".work")
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+
+    assign, created = read_partition(partition_path)
+    lookup = Lookup(assign, created)
+    _, _, pc6_cells = count(population, batch_rows)
+    lookup.fit_pc6(pc6_cells)
+    grid = GridOperators.from_file(grid_path)
+
+    schema_names = set(pq.read_schema(population).names)
+    has_label_data = "energielabel__cat" in schema_names
+    # without the façades per orientation the signature ignores orientation and differs from the
+    # app's (AnonyMate data packages before 12-2026 do not carry them)
+    has_facades = "gevel_z__m2" in schema_names
+    if not has_facades:
+        progress("warning: the population has no façades per orientation; the signature "
+                 "ignores orientation (see the manifest)")
+    if with_label and not has_label_data:
+        raise ValueError(f"{LABEL_SWITCH_ENV} is on, but the population has no label data "
+                         "(ingest EP-Online into the AnonyMate store first)")
+
+    parts: dict[tuple[str, int], list[Path]] = defaultdict(list)
+    rows = 0
+    for i, df in enumerate(_batches(population, needed_columns(), batch_rows)):
+        cell = _cells(df)
+        pc = df["postcode6__str"].astype("string")
+        bucket = pc.map(lookup.pc6).astype("Int64")
+        missing = bucket.isna()
+        if missing.any():
+            bucket[missing] = [lookup.cell_bucket(c) if isinstance(c, str) else lookup.smallest
+                               for c in cell[missing]]
+        sig = _signature(df, with_label=False)
+        sig_label = _signature(df, with_label=True) if with_label else None
+        frames = _layer_frames(df, sig, grid, sig_label)
+        for layer, frame in frames.items():
+            for b, part in frame.groupby(bucket.to_numpy(), sort=True):
+                p = work / layer / f"{int(b):02d}" / f"part-{i:04d}.parquet"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                pq.write_table(pa.Table.from_pandas(part, preserve_index=False), p)
+                parts[(layer, int(b))].append(p)
+        rows += len(df)
+        progress(f"buckets: {rows:,} dwellings")
+
+    out_dir.mkdir(parents=True)
+    files: dict[str, dict] = {}
+    by_layer: dict[str, list[Path]] = defaultdict(list)
+    for (layer, b), ps in sorted(parts.items()):
+        dest = out_dir / f"{layer}-{b:02d}.parquet"
+        n = _finish(ps, dest, layer)
+        by_layer[layer].append(dest)
+        files[dest.name] = {"rows": n}
+    shutil.rmtree(work)
+
+    sizes = {layer: pad.pad_layer(paths) for layer, paths in by_layer.items()}
+    for layer, paths in by_layer.items():
+        for p in paths:
+            files[p.name].update(bytes=p.stat().st_size, sha256=sha256_file(p))
+
+    (out_dir / "ATTRIBUTION.md").write_text(ATTRIBUTION, encoding="utf-8")
+    shutil.copyfile(partition_path, out_dir / partition_path.name)
+    pc6_path = out_dir / "pc6-bucket.csv"
+    with open(pc6_path, "w", encoding="utf-8", newline="") as f:
+        f.write("postcode6,bucket\n")
+        for p6 in sorted(lookup.pc6):
+            f.write(f"{p6},{lookup.pc6[p6]}\n")
+    for extra in (out_dir / partition_path.name, pc6_path, out_dir / "ATTRIBUTION.md"):
+        files[extra.name] = {"bytes": extra.stat().st_size, "sha256": sha256_file(extra)}
+
+    layer_columns = {layer: {c: (cols.LAYERS[layer].get(c) or formulas.columns().get(c))
+                             for c in pq.read_schema(paths[0]).names}
+                     for layer, paths in by_layer.items()}
+    manifest = {
+        "format": FORMAT_VERSION,
+        "month": month or datetime.now(timezone.utc).strftime("%Y-%m"),
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "dwellings": rows,
+        "buckets": lookup.n,
+        "partition": {"file": partition_path.name, "h3_resolution": RESOLUTION,
+                      "new_cells": sorted(lookup.new_cells),
+                      "note": ("cells not in the partition went to the smallest bucket; "
+                               "a new partition version is due") if lookup.new_cells else None},
+        "label_switch": bool(with_label),
+        "signature": {"method": SIGNATURE_METHOD, "with_label": False,
+                      "computed_with": f"anonymate {anonymate_version()}",
+                      "facades_per_orientation": has_facades,
+                      "urban_heat_island": "not applied (see docs/urban-heat-island.md)"},
+        "formulas": [{"name": f.name, "version": f.version} for f in formulas.FORMULAS],
+        "sources": {**(sources or {}), "netbeheergebieden_elektriciteit": grid.version},
+        "app_layers": list(cols.APP_LAYERS),
+        "layer_size_bytes": sizes,
+        "columns": layer_columns,
+        "files": dict(sorted(files.items())),
+    }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
+                                           encoding="utf-8")
+    return manifest
