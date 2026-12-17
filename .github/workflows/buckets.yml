@@ -1,0 +1,109 @@
+name: buckets
+
+# Monthly: AnonyMate's data package (BAG, 3DBAG, no EP-Online) -> the open bucket files of this
+# month, published as release `buckets-YYYY-MM`. NeedForHeat servers mirror that release
+# (`openhome-databuckets mirror`); apps fetch from their own server, never from here.
+#
+# Rhythm: AnonyMate's monthly run starts on the 10th and takes 2 to 3 hours; this one runs on the
+# 12th, with a margin for a re-run. It skips when AnonyMate's package is not newer than the one the
+# last release was built from.
+#
+# The label switch is never on here: releases of a public repository are public
+# (docs/label-switch.md). No secrets are needed: every source is an open download.
+on:
+  schedule:
+    - cron: "41 4 12 * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even when AnonyMate's package has not changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # create the release `buckets-YYYY-MM`
+  actions: write    # keep the scheduled workflow enabled
+
+concurrency:
+  group: buckets
+  cancel-in-progress: false
+
+jobs:
+  buckets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NFH_BUCKETS_LABEL_IN_PUBLICATION: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - name: AnonyMate's package newer than the last release?
+        id: check
+        run: |
+          curl -sfL https://github.com/anonymate-nl/anonymate/releases/download/datapakket/manifest.json -o anonymate-manifest.json
+          MADE=$(python -c "import json; print(json.load(open('anonymate-manifest.json'))['gemaakt'])")
+          LAST=$(gh release list --limit 50 --json tagName -q '.[].tagName' | grep '^buckets-' | sort | tail -1 || true)
+          BUILT_FROM=""
+          if [ -n "$LAST" ]; then
+            gh release download "$LAST" -p manifest.json -O last-manifest.json
+            BUILT_FROM=$(python -c "import json; print(json.load(open('last-manifest.json'))['sources'].get('datapakket', ''))")
+          fi
+          echo "AnonyMate package: $MADE; last release $LAST built from: $BUILT_FROM"
+          if [ "$MADE" = "$BUILT_FROM" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Population (AnonyMate's data package, installed with AnonyMate)
+        if: steps.check.outputs.skip != 'true'
+        run: openhome-databuckets population --work "$RUNNER_TEMP/work"
+      - name: Grid operator areas
+        if: steps.check.outputs.skip != 'true'
+        run: openhome-databuckets grid --out "$RUNNER_TEMP/work/netbeheergebieden.geojson"
+      - name: Build
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          MONTH=$(date -u +%Y-%m)
+          echo "MONTH=$MONTH" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import json
+          m = json.load(open("anonymate-manifest.json", encoding="utf-8"))
+          json.dump({"bronnen": {**m.get("bronnen", {}), "datapakket": m["gemaakt"]}},
+                    open("sources.json", "w", encoding="utf-8"))
+          PY
+          openhome-databuckets build \
+            --population "$RUNNER_TEMP/work/anonymate-store/population.parquet" \
+            --grid "$RUNNER_TEMP/work/netbeheergebieden.geojson" \
+            --sources sources.json --month "$MONTH" --out "out/$MONTH"
+          openhome-databuckets verify "out/$MONTH"
+          ls -l "out/$MONTH"
+      - name: Publish as release buckets-YYYY-MM
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          TAG="buckets-$MONTH"
+          python - > notes.md <<'PY'
+          import json, os
+          m = json.load(open(f"out/{os.environ['MONTH']}/manifest.json", encoding="utf-8"))
+          print(f"Buckets of {m['month']}: {m['dwellings']:,} dwellings in {m['buckets']} buckets.")
+          print()
+          print("Sources:")
+          for k, v in m["sources"].items():
+              print(f"- {k}: {v}")
+          print()
+          for layer, size in m["layer_size_bytes"].items():
+              print(f"- `{layer}-NN.parquet`: {size / 1e6:.1f} MB each")
+          print()
+          print("Label switch: off (no EP-Online data). See ATTRIBUTION.md for the sources.")
+          PY
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes-file notes.md
+          gh release edit "$TAG" --notes-file notes.md
+          gh release upload "$TAG" out/$MONTH/* --clobber
+          # a file of an earlier build of this month that is gone now: remove it too
+          gh release view "$TAG" --json assets -q '.assets[].name' | while read -r A; do
+            [ -e "out/$MONTH/$A" ] || gh release delete-asset "$TAG" "$A" -y
+          done
+      - name: Keep the workflow enabled (GitHub disables it after 60 days without activity)
+        if: always()
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/buckets.yml/enable"
