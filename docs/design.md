@@ -62,7 +62,9 @@ H3 cells of resolution 5 (about 250 km², 231 with dwellings) are dealt over 16 
 - equal numbers of dwellings (v1: 524,997 to 525,252 per bucket).
 
 A postcode (PC6) goes, whole, to the bucket of the cell with most of its dwellings
-(`pc6-bucket.csv`), so an app that knows the postcode knows the bucket without asking. The
+(`pc6-bucket.csv`), so an app that knows the postcode knows the bucket without asking. Apps use
+the small `postcode-bucket.json` (manifest key `app_index`, about 290 KB): per PC4 its usual bucket,
+only the PC6s that differ, and the cell table for a map pin. The
 partition does not change from month to month; a cell that is new (houses outside the 231
 cells) goes to the smallest bucket and the manifest says a new partition version is due.
 
