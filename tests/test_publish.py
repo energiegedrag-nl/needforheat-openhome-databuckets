@@ -30,7 +30,7 @@ def _month(path, month, extra=None):
     (path / "bucket-00.parquet").write_bytes(b"PAR1 data PAR1")
     files = {"bucket-00.parquet": {"bytes": 14, "sha256": sha256_file(path / "bucket-00.parquet")}}
     m = {"month": month, "label_switch": False, "files": files,
-         "columns": {"bucket": {"vbo_id__str": "BAG"}}}
+         "columns": {"bucket": {"vbo_id__int": "BAG"}}}
     if extra:
         m.update(extra)
     (path / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
@@ -64,6 +64,6 @@ def test_a_damaged_file_is_refused(tmp_path):
 
 def test_label_columns_are_refused_when_the_switch_was_off(tmp_path):
     src = _month(tmp_path / "m", "2027-01",
-                 {"columns": {"bucket": {"vbo_id__str": "BAG", "energielabel__cat": "EP"}}})
+                 {"columns": {"bucket": {"vbo_id__int": "BAG", "energielabel__cat": "EP"}}})
     with pytest.raises(ValueError, match="label"):
         publish.verify(src)

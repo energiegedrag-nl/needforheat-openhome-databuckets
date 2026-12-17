@@ -8,7 +8,7 @@ from openhome_databuckets.gridoperator import GridOperators
 
 
 def _file(path, n):
-    t = pa.table({"vbo_id__str": [f"{i:016d}" for i in range(n)],
+    t = pa.table({"vbo_id__int": [f"{i:016d}" for i in range(n)],
                   "H__W_K_1": np.linspace(100, 400, n)})
     pq.write_table(t, path, compression="zstd")
     return t
@@ -34,10 +34,10 @@ def test_padding_to_a_smaller_size_is_refused(tmp_path):
 
 def test_label_columns_are_refused_outside_the_label_layer():
     with pytest.raises(columns.ColumnError, match="not on the list"):
-        columns.check_layer("bucket", ["vbo_id__str", "energielabel__cat"])
+        columns.check_layer("bucket", ["vbo_id__int", "energielabel__cat"])
     with pytest.raises(columns.ColumnError):
-        columns.check_layer("inputs", ["vbo_id__str", "H_label__W_K_1"])
-    columns.check_layer("label", ["vbo_id__str", "energielabel__cat"])
+        columns.check_layer("inputs", ["vbo_id__int", "H_label__W_K_1"])
+    columns.check_layer("label", ["vbo_id__int", "energielabel__cat"])
 
 
 def test_no_label_column_is_listed_in_an_open_layer():

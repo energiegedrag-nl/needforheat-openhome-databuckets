@@ -69,7 +69,13 @@ def test_a_month_is_built_checked_and_has_no_label(setup):
     assert len(buckets) == 4
     assert len({p.stat().st_size for p in buckets}) == 1          # padded to one size
     df = pd.concat([pq.read_table(p).to_pandas() for p in buckets])
-    assert len(df) == 800 and df["vbo_id__str"].is_unique
+    assert len(df) == 800 and df["vbo_id__int"].is_unique
+    # small: numeric ids, float32 coordinates and results
+    schema = pq.read_schema(buckets[0])
+    assert str(schema.field("vbo_id__int").type) == "int64"
+    assert str(schema.field("lat__degN").type) == "float" and str(schema.field("H__W_K_1").type) == "float"
+    h = df["H__W_K_1"].dropna().to_numpy(dtype=float)
+    assert np.allclose(h, B._significant(h, 4), rtol=1e-6)
     assert not set(df.columns) & LABEL_ONLY
     assert df["netbeheerder_elektriciteit__cat"].eq("Overal").all()
     single = df[df["pand_woningen__0"] == 1]
@@ -94,11 +100,14 @@ def test_the_signature_is_anonymates(setup):
     B.build(pop, tmp / "o" / "2026-12", partition_path=part, grid_path=grid, batch_rows=1000,
             with_label=False, progress=lambda _: None)
     df = pd.concat([pq.read_table(p).to_pandas() for p in (tmp / "o" / "2026-12").glob("bucket-*")])
-    src = pd.read_parquet(pop).set_index("vbo_id__str").loc[df["vbo_id__str"]].reset_index()
+    ids = df["vbo_id__int"].map(lambda i: f"{int(i):016d}")
+    src = pd.read_parquet(pop).set_index("vbo_id__str").loc[ids].reset_index()
     src["woningtype__cat"] = np.where(src["pand_vbo__0"] > 1, "appartement", None)
     want = signature.compute(src, "passend", detail=True)
-    assert np.allclose(df["H__W_K_1"].to_numpy(), want["H__W_K_1"].to_numpy(), equal_nan=True)
-    assert np.allclose(df["Asol__m2"].to_numpy(), want["Asol__m2"].to_numpy(), equal_nan=True)
+    # equal to 4 significant digits (the bucket's precision)
+    for c in ("H__W_K_1", "Asol__m2", "C__Wh_K_1", "qv10__dm3_s_1_m_2"):
+        assert np.allclose(df[c].to_numpy(dtype=float), want[c].to_numpy(dtype=float),
+                           rtol=6e-4, equal_nan=True), c
 
 
 def test_the_label_switch_on_without_label_data_stops(setup):

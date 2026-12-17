@@ -1,6 +1,12 @@
 """Which column goes into which file, with its source.
 
-Per month and per bucket ``NN`` there are these files (all keyed by the BAG id ``vbo_id__str``):
+Per month and per bucket ``NN`` there are these files (all keyed by the BAG id ``vbo_id__int``).
+
+To keep the files small: the BAG ids are stored as numbers (``vbo_id__int``, ``pand_id__int``; the
+BAG id is that number written with 16 digits, leading zeros included), coordinates as float32
+rounded to 5 decimals (about 1 m), the results as float32 with 4 significant digits (far finer than
+the model's error; apps round them further with the campaign's rules), and other measures as
+float32 with 1 decimal.
 
 ``bucket-NN.parquet``
     What an app fetches: the address, a few derived dwelling characteristics, a few roof
@@ -11,7 +17,7 @@ Per month and per bucket ``NN`` there are these files (all keyed by the BAG id `
     intermediate values of the signature (areas, U-values, reference dwelling, ...). Not fetched
     by apps; for researchers who want to tell a wrong computation from an unusual input.
 ``buildings-NN.parquet``
-    Also shadow: per building (``pand_id__str``) the 3D-BAG figures and the exposed façades per
+    Also shadow: per building (``pand_id__int``) the 3D-BAG figures and the exposed façades per
     orientation, so they are not repeated per dwelling.
 ``label-NN.parquet``
     Only when :data:`openhome_databuckets.config.LABEL_SWITCH` is on: label data and the
@@ -27,14 +33,16 @@ BAG_3DBAG = "BAG (CC0) and 3DBAG (TU Delft and 3DGI, CC BY 4.0; edited extract)"
 DBAG = "3DBAG (TU Delft and 3DGI, CC BY 4.0; edited extract)"
 GRID = "Netbeheergebieden elektriciteit (Stichting Mijn Aansluiting, Public Domain Mark 1.0)"
 ANONYMATE = "computed with AnonyMate (EUPL-1.2) from BAG and 3DBAG"
+ID = "BAG (Kadaster, CC0); the 16-digit id stored as a number"
 
 BUCKET: dict[str, str] = {
     # address and location
-    "vbo_id__str": BAG, "pand_id__str": BAG,
+    "vbo_id__int": ID, "pand_id__int": ID,
     "postcode6__str": BAG, "huisnummer__str": BAG, "huisletter__str": BAG,
     "toevoeging__str": BAG, "straat__str": BAG, "woonplaats__cat": BAG,
     "gemeente_code__str": BAG,
-    "lat__degN": BAG + ", rounded to 5 decimals", "lon__degE": BAG + ", rounded to 5 decimals",
+    "lat__degN": BAG + ", rounded to 5 decimals (float32)",
+    "lon__degE": BAG + ", rounded to 5 decimals (float32)",
     "netbeheerder_elektriciteit__cat": GRID + ", point in area; not authoritative per connection",
     # derived dwelling characteristics
     "bouwjaar__yr": BAG, "oppervlakte__m2": BAG + " (usable area of the verblijfsobject)",
@@ -66,7 +74,7 @@ SIGNATURE_DETAIL = [
 ]
 
 INPUTS: dict[str, str] = {
-    "vbo_id__str": BAG, "pand_id__str": BAG,
+    "vbo_id__int": ID, "pand_id__int": ID,
     "bouwjaar__yr": BAG, "oppervlakte__m2": BAG, "woningtype__cat": BAG_3DBAG,
     "pand_woningen__0": BAG, "knmi_station__cat": "KNMI (nearest station with temperature)",
     **{c: ANONYMATE + "; intermediate value of the signature" for c in SIGNATURE_DETAIL},
@@ -74,7 +82,7 @@ INPUTS: dict[str, str] = {
 
 _ORIENTATIONS = ("n", "no", "o", "zo", "z", "zw", "w", "nw")
 BUILDINGS: dict[str, str] = {
-    "pand_id__str": BAG,
+    "pand_id__int": ID,
     "daktype__cat": DBAG, "bouwlagen__0": DBAG, "hoogte__m": DBAG,
     "aaneengebouwd__bool": DBAG, "opp_grond__m2": DBAG, "opp_dak_plat__m2": DBAG,
     "opp_dak_schuin__m2": DBAG, "opp_buitenmuur__m2": DBAG, "opp_scheidingsmuur__m2": DBAG,
@@ -86,7 +94,7 @@ BUILDINGS: dict[str, str] = {
 
 EP = "EP-Online (RVO); not openly licensed"
 LABEL: dict[str, str] = {
-    "vbo_id__str": BAG,
+    "vbo_id__int": ID,
     "energielabel__cat": EP, "energie_index__0": EP, "compactheid__m2_m_2": EP,
     "label_oppervlakte__m2": EP, "warmtebehoefte__kWh_m_2_a_1": EP, "nta8800__bool": EP,
     "woningtype_label__cat": EP,
@@ -95,7 +103,7 @@ LABEL: dict[str, str] = {
     "Ainf_label__cm2": EP + "; idem", "qv10_label__dm3_s_1_m_2": EP + "; idem",
 }
 # never outside the label layer
-LABEL_ONLY = set(LABEL) - {"vbo_id__str"}
+LABEL_ONLY = set(LABEL) - {"vbo_id__int"}
 
 LAYERS: dict[str, dict[str, str]] = {
     "bucket": BUCKET, "inputs": INPUTS, "buildings": BUILDINGS, "label": LABEL,

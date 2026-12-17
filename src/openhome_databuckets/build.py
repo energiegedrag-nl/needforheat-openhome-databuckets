@@ -158,7 +158,7 @@ def needed_columns() -> list[str]:
     """The population columns the build reads: the layers' own, and the signature's inputs."""
     from anonymate.signature import INPUT
     want = set(INPUT) | {f"h3_r{RESOLUTION}__str", "provincie__cat", "woningtype_bron__cat",
-                         "pand_vbo__0"}
+                         "pand_vbo__0", "vbo_id__str", "pand_id__str"}
     for layer in (cols.BUCKET, cols.INPUTS, cols.BUILDINGS):
         want |= set(layer)
     for f in formulas.FORMULAS:
@@ -184,8 +184,9 @@ def _signature(df: pd.DataFrame, with_label: bool) -> pd.DataFrame:
 def _layer_frames(df: pd.DataFrame, sig: pd.DataFrame, grid: GridOperators,
                   sig_label: pd.DataFrame | None) -> dict[str, pd.DataFrame]:
     df = df.copy()
-    for c in ("lat__degN", "lon__degE"):
-        df[c] = df[c].round(5)
+    for c in ("vbo_id", "pand_id"):
+        if f"{c}__str" in df:
+            df[f"{c}__int"] = pd.to_numeric(df[f"{c}__str"], errors="raise").astype("Int64")
     df["netbeheerder_elektriciteit__cat"] = grid.lookup(df["lat__degN"], df["lon__degE"])
     res = sig.set_index(df.index)
     for c in ("H__W_K_1", "C__Wh_K_1", "Asol__m2", "Ainf__cm2", "qv10__dm3_s_1_m_2"):
@@ -197,10 +198,10 @@ def _layer_frames(df: pd.DataFrame, sig: pd.DataFrame, grid: GridOperators,
     inputs = pd.concat([df[[c for c in cols.INPUTS if c in df]], detail], axis=1)
     inputs = inputs.loc[:, ~inputs.columns.duplicated()]
     buildings = df[[c for c in cols.BUILDINGS if c in df]]
-    out = {"bucket": df[bucket_cols], "inputs": inputs, "buildings": buildings}
+    out = {"bucket": _compact(df[bucket_cols]), "inputs": inputs, "buildings": buildings}
     if sig_label is not None:
         lab = sig_label.set_index(df.index)
-        label = pd.DataFrame({"vbo_id__str": df["vbo_id__str"]})
+        label = pd.DataFrame({"vbo_id__int": df["vbo_id__int"]})
         for c in ("energielabel__cat", "energie_index__0", "compactheid__m2_m_2",
                   "label_oppervlakte__m2", "warmtebehoefte__kWh_m_2_a_1", "nta8800__bool"):
             if c in df:
@@ -222,24 +223,65 @@ def _layer_frames(df: pd.DataFrame, sig: pd.DataFrame, grid: GridOperators,
     return out
 
 
-def _sort_key(df: pd.DataFrame) -> list[str]:
-    return [c for c in ("postcode6__str", "huisnummer_int", "huisletter__str", "toevoeging__str",
-                        "vbo_id__str", "pand_id__str") if c in df]
+RESULTS = ("H__W_K_1", "C__Wh_K_1", "Asol__m2", "Ainf__cm2", "qv10__dm3_s_1_m_2")
+
+
+def _significant(x: np.ndarray, digits: int) -> np.ndarray:
+    x = np.asarray(x, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mag = np.where(np.isfinite(x) & (x != 0), np.floor(np.log10(np.abs(x))), 0)
+    factor = 10.0 ** (digits - 1 - mag)
+    return np.round(x * factor) / factor
+
+
+def _compact(df: pd.DataFrame) -> pd.DataFrame:
+    """The app bucket, small (see columns.py): coordinates to 5 decimals, results to 4
+    significant digits, other measures to 1 decimal, all float32; whole numbers as small
+    integers. The shadow layers keep full precision."""
+    df = df.copy()
+    for c in df.columns:
+        if c in ("lat__degN", "lon__degE"):
+            df[c] = df[c].astype(float).round(5).astype("float32")
+        elif c in RESULTS or c in formulas.columns():
+            df[c] = _significant(df[c].to_numpy(dtype=float), 4).astype("float32")
+        elif c in ("bouwjaar__yr",):
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int16")
+        elif c in ("pand_woningen__0", "pand_vbo__0"):
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int32")
+        elif pd.api.types.is_float_dtype(df[c]):
+            df[c] = df[c].round(1).astype("float32")
+    return df
 
 
 def _finish(parts: list[Path], dest: Path, layer: str) -> int:
-    tables = [pq.read_table(p) for p in parts]
-    table = pa.concat_tables(tables, promote_options="default")
-    df = table.to_pandas()
+    """Join the parts of one bucket, sorted by address (buildings: by building, once), in Arrow
+    only: about half the memory of the same table in pandas."""
+    import pyarrow.compute as pc
+    table = pa.concat_tables([pq.read_table(p) for p in parts], promote_options="default")
+    table = table.replace_schema_metadata(None)
     if layer == "buildings":
-        df = df.drop_duplicates("pand_id__str")
-    if "huisnummer__str" in df:
-        df["huisnummer_int"] = pd.to_numeric(df["huisnummer__str"], errors="coerce")
-    df = df.sort_values(_sort_key(df), kind="stable").drop(columns=["huisnummer_int"],
-                                                           errors="ignore")
-    out = pa.Table.from_pandas(df, preserve_index=False)
-    pq.write_table(out, dest, compression="zstd", row_group_size=64_000)
-    return out.num_rows
+        table = table.sort_by([("pand_id__int", "ascending")])
+        ids = table.column("pand_id__int")
+        if len(ids) > 1:
+            keep = pc.not_equal(ids.slice(1), ids.slice(0, len(ids) - 1))
+            keep = pa.concat_arrays([pa.array([True])] + keep.fill_null(True).chunks)
+            table = table.filter(keep)
+    else:
+        keys = []
+        if "postcode6__str" in table.column_names:
+            keys.append(("postcode6__str", "ascending"))
+        if "huisnummer__str" in table.column_names:
+            # house numbers as text sort 10 before 9: pad them
+            table = table.append_column("_nr", pc.utf8_lpad(table.column("huisnummer__str"), 6, "0"))
+            keys.append(("_nr", "ascending"))
+        for c in ("huisletter__str", "toevoeging__str", "vbo_id__int"):
+            if c in table.column_names:
+                keys.append((c, "ascending"))
+        table = table.sort_by(keys)
+        if "_nr" in table.column_names:
+            table = table.drop_columns(["_nr"])
+    pq.write_table(table, dest, compression="zstd", row_group_size=64_000)
+    return table.num_rows
 
 
 def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: Path,

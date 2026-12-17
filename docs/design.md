@@ -45,7 +45,11 @@ Plus `manifest.json` (every file with size and sha256, the sources and their dat
 the label switch, the signature method), `partition-v1.csv`, `pc6-bucket.csv` and
 `ATTRIBUTION.md`.
 
-Format: Parquet with zstd, sorted by postcode and house number. Every file of a layer is padded
+Format: Parquet with zstd, sorted by postcode and house number. The app bucket is kept small:
+BAG ids as numbers (`vbo_id__int`; the BAG id is that number with 16 digits, leading zeros
+included), coordinates as float32 to 5 decimals (about 1 m), the results as float32 with 4
+significant digits (far finer than the model's error; apps round further with the campaign's
+rules). The shadow layers keep full precision. Every file of a layer is padded
 to one size (`pad.py`), because HTTPS hides what is fetched but not how much.
 
 ## Partition
