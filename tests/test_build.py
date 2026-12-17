@@ -78,6 +78,7 @@ def test_a_month_is_built_checked_and_has_no_label(setup):
     assert np.allclose(h, B._significant(h, 4), rtol=1e-6)
     assert not set(df.columns) & LABEL_ONLY
     assert df["netbeheerder_elektriciteit__cat"].eq("Overal").all()
+
     single = df[df["pand_woningen__0"] == 1]
     assert single["H__W_K_1"].notna().mean() > 0.9 and single["qv10__dm3_s_1_m_2"].notna().all()
     assert df.loc[df["pand_woningen__0"] > 1, "H__W_K_1"].isna().all()
@@ -142,3 +143,19 @@ def test_verify_refuses_label_files_when_the_switch_was_off(setup):
     (out / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
     with pytest.raises(ValueError, match="label"):
         publish.verify(out)
+
+
+def test_every_postcode_finds_its_bucket_through_the_app_index(setup):
+    pop, part, grid, tmp = setup
+    out = tmp / "out" / "2026-12"
+    m = B.build(pop, out, partition_path=part, grid_path=grid, month="2026-12", batch_rows=300,
+                with_label=False, progress=lambda _: None)
+    assert m["app_index"] in m["files"]
+    index = json.loads((out / m["app_index"]).read_text(encoding="utf-8"))
+    from openhome_databuckets.partition import bucket_from_index
+    for p in sorted(out.glob("bucket-*.parquet")):
+        nn = int(p.stem.split("-")[1])
+        for pc in pq.read_table(p, columns=["postcode6__str"]).column(0).to_pylist():
+            if pc:
+                assert bucket_from_index(index, pc) == nn, pc
+    assert len(index["cells"]) == sum(1 for _ in open(part, encoding="utf-8")) - 1

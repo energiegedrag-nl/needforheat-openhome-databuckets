@@ -223,6 +223,8 @@ def _layer_frames(df: pd.DataFrame, sig: pd.DataFrame, grid: GridOperators,
     return out
 
 
+INDEX_FILE = "postcode-bucket.json"   # postcode -> bucket, fetched by apps (Lookup.postcode_index)
+
 RESULTS = ("H__W_K_1", "C__Wh_K_1", "Asol__m2", "Ainf__cm2", "qv10__dm3_s_1_m_2")
 
 
@@ -358,7 +360,9 @@ def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: P
         f.write("postcode6,bucket\n")
         for p6 in sorted(lookup.pc6):
             f.write(f"{p6},{lookup.pc6[p6]}\n")
-    for extra in (out_dir / partition_path.name, pc6_path, out_dir / "ATTRIBUTION.md"):
+    index_path = out_dir / INDEX_FILE
+    index_path.write_text(json.dumps(lookup.postcode_index(), separators=(",", ":")), encoding="utf-8")
+    for extra in (out_dir / partition_path.name, pc6_path, index_path, out_dir / "ATTRIBUTION.md"):
         files[extra.name] = {"bytes": extra.stat().st_size, "sha256": sha256_file(extra)}
 
     layer_columns = {layer: {c: (cols.LAYERS[layer].get(c) or formulas.columns().get(c))
@@ -382,6 +386,7 @@ def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: P
         "formulas": [{"name": f.name, "version": f.version} for f in formulas.FORMULAS],
         "sources": {**(sources or {}), "netbeheergebieden_elektriciteit": grid.version},
         "app_layers": list(cols.APP_LAYERS),
+        "app_index": INDEX_FILE,
         "layer_size_bytes": sizes,
         "columns": layer_columns,
         "files": dict(sorted(files.items())),

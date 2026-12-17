@@ -186,6 +186,31 @@ class Lookup:
         return self.cell_bucket(cell)
 
 
+    def postcode_index(self) -> dict:
+        """The small table an app uses to find its bucket without asking (postcode-bucket.json).
+
+        Per four-digit postcode the bucket most of its PC6s are in, and only the PC6s that differ;
+        plus the cell table, for a map pin without a postcode, and the bucket of unknown cells.
+        Every app fetches the same file, so fetching it tells nothing.
+        """
+        by_pc4: dict[str, Counter] = defaultdict(Counter)
+        for p6, b in self.pc6.items():
+            by_pc4[p6[:4]][b] += 1
+        pc4 = {k: min(c.items(), key=lambda kv: (-kv[1], kv[0]))[0] for k, c in sorted(by_pc4.items())}
+        pc6 = {p6: b for p6, b in sorted(self.pc6.items()) if pc4[p6[:4]] != b}
+        return {"format": 1, "buckets": self.n, "h3_resolution": RESOLUTION,
+                "pc4": pc4, "pc6": pc6, "cells": dict(sorted(self.assign.items())),
+                "other_cells": self.smallest}
+
+
+def bucket_from_index(index: dict, postcode: str) -> int | None:
+    """What an app does with postcode-bucket.json (reference for the app's tests)."""
+    p = postcode.replace(" ", "").upper()
+    if p in index["pc6"]:
+        return index["pc6"][p]
+    return index["pc4"].get(p[:4])
+
+
 def cells_from_counts(counts: dict[str, int], regions: dict[str, Counter]) -> list[Cell]:
     """Cells with their majority landsdeel (from the provinces of their dwellings)."""
     out = []
