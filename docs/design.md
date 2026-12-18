@@ -42,7 +42,7 @@ source):
 | `label-NN.parquet` | no | only with the [label switch](label-switch.md) on |
 
 Plus `manifest.json` (every file with size and sha256, the sources and their dates, the partition,
-the label switch, the signature method), `partition-v1.csv`, `pc6-bucket.csv` and
+the label switch, the signature method), `partition-v2.csv`, `pc6-bucket.csv` and
 `ATTRIBUTION.md`.
 
 Format: Parquet with zstd, sorted by postcode and house number. The app bucket is kept small:
@@ -54,18 +54,23 @@ to one size (`pad.py`), because HTTPS hides what is fetched but not how much.
 
 ## Partition
 
-H3 cells of resolution 5 (about 250 km², 231 with dwellings) are dealt over 16 buckets once
-(`partition/partition-v1.csv`, made with `openhome-databuckets partition`):
+H3 cells of resolution 5 (about 250 km²) are dealt over 16 buckets once. Version 1
+(`partition/partition-v1.csv`, made with `openhome-databuckets partition`) has the 231 cells with
+dwellings. Version 2 (`partition/partition-v2.csv`, the one in use, made with
+`openhome-databuckets extend-partition`) adds the 5 cells that touch Dutch land but had no
+dwellings (Eemshaven, Rottumerplaat, the east of Ameland, the coast at Kijkduin, the Afsluitdijk),
+236 in all; every cell of version 1 keeps its bucket, so no address moves. Land is the municipal
+areas of CBS 2025 without generalisation. The rules:
 
 - no two neighbouring cells in one bucket;
 - every bucket has cells in all four parts of the country (CBS landsdelen);
-- equal numbers of dwellings (v1: 524,997 to 525,252 per bucket).
+- equal numbers of dwellings (v1 and v2: 524,997 to 525,252 per bucket).
 
 A postcode (PC6) goes, whole, to the bucket of the cell with most of its dwellings
 (`pc6-bucket.csv`), so an app that knows the postcode knows the bucket without asking. Apps use
 the small `postcode-bucket.json` (manifest key `app_index`, about 290 KB): per PC4 its usual bucket,
 only the PC6s that differ, and the cell table for a map pin. The
-partition does not change from month to month; a cell that is new (houses outside the 231
+partition does not change from month to month; a cell that is new (houses outside the 236
 cells) goes to the smallest bucket and the manifest says a new partition version is due.
 
 Limit: combined with a rough location from the IP address, a bucket can narrow down to one or two

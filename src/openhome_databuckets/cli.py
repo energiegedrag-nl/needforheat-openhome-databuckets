@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-DEFAULT_PARTITION = Path("partition/partition-v1.csv")
+DEFAULT_PARTITION = Path("partition/partition-v2.csv")
 DEFAULT_REPO = "energiegedrag-nl/needforheat-openhome-databuckets"
 
 
@@ -18,7 +18,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("partition", help="make the partition table from a population (once)")
     p.add_argument("--population", type=Path, required=True)
-    p.add_argument("--out", type=Path, default=DEFAULT_PARTITION)
+    p.add_argument("--out", type=Path, required=True)
+
+    p = sub.add_parser("extend-partition",
+                       help="a new partition version: an earlier one plus the land cells it lacks")
+    p.add_argument("--base", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--land", type=Path, default=Path("work/gemeenten.geojson"),
+                   help="land areas (GeoJSON); downloaded when the file is not there")
 
     p = sub.add_parser("grid", help="download the grid operator areas")
     p.add_argument("--out", type=Path, default=Path("work/netbeheergebieden.geojson"))
@@ -54,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "partition":
         from .build import create_partition
         print(json.dumps(create_partition(a.population, a.out), indent=2))
+    elif a.cmd == "extend-partition":
+        from .landcells import download_land, extend_partition
+        if not a.land.exists():
+            download_land(a.land)
+        print(json.dumps(extend_partition(a.base, a.land, a.out), indent=2))
     elif a.cmd == "grid":
         from .gridoperator import download
         print(download(a.out))
