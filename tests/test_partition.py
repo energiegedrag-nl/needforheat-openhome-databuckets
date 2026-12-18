@@ -1,4 +1,5 @@
 from collections import Counter
+from pathlib import Path
 
 import h3
 import pytest
@@ -69,10 +70,13 @@ def test_landsdelen_cover_all_provinces():
     assert set(P.LANDSDEEL.values()) == set(P.REGIONS)
 
 
-@pytest.mark.parametrize("n", [16])
-def test_the_stored_partition_meets_the_requirements(n):
-    from pathlib import Path
-    path = Path(__file__).parents[1] / "partition" / "partition-v1.csv"
+STORED = Path(__file__).parents[1] / "partition"
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_the_stored_partition_meets_the_requirements(version):
+    n = 16
+    path = STORED / f"partition-v{version}.csv"
     assign, counts = P.read_partition(path)
     import csv
     with open(path, encoding="utf-8") as f:

@@ -2,8 +2,10 @@
 
 A bucket is the unit an app fetches: always a whole bucket, so the server only learns "one of
 the N". The partition is made once, from the dwelling counts per cell, and stored with a version
-number (``partition/partition-v1.csv``); it does not change from month to month, so the same
+number (``partition/partition-v2.csv``); it does not change from month to month, so the same
 address always asks for the same file.
+
+Version 2 is version 1 plus the cells with land but without dwellings (see :mod:`.landcells`).
 
 Requirements, in order of weight:
 
