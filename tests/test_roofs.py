@@ -13,7 +13,7 @@ import pytest
 from openhome_databuckets import build as B
 from openhome_databuckets import publish
 from openhome_databuckets import roofs as R
-from tests.test_build import setup  # noqa: F401  (fixture)
+from test_build import setup  # noqa: F401  (fixture; pytest puts tests/ on the path)
 
 PITCHED, FLAT, NO_DWELLING = 664100000013408, 664100000013553, 664100000099999
 

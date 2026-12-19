@@ -86,3 +86,31 @@ def test_the_stored_partition_meets_the_requirements(version):
     assert rep["adjacent_pairs_in_one_bucket"] == 0
     assert rep["missing_regions"] == 0
     assert rep["max_deviation_from_mean"] < 0.01
+
+
+def _two_neighbours():
+    """A lookup, and two neighbouring cells with their buckets, the first with the lowest id."""
+    assign, counts = P.read_partition(STORED / "partition-v2.csv")
+    a = "85196953fffffff"                                   # Amsterdam
+    b = min(c for c in P.neighbours(a) if c in assign and c > a)
+    return P.Lookup(assign, counts), a, b, assign[a], assign[b]
+
+
+def test_a_postcode_keeps_its_bucket_while_it_has_a_dwelling_there():
+    lookup, a, b, in_a, in_b = _two_neighbours()
+    cells = {"1000AA": Counter({a: 1, b: 9}),               # the majority moved away: kept
+             "1000AB": Counter({a: 5, b: 5}),               # a tie: the bucket it had
+             "1000AC": Counter({b: 4}),                     # nothing left in a: moves
+             "1000AD": Counter({a: 2, b: 3})}               # new: the majority
+    lookup.fit_pc6(cells, {"1000AA": in_a, "1000AB": in_b, "1000AC": in_a, "9999ZZ": 3})
+    assert lookup.pc6 == {"1000AA": in_a, "1000AB": in_b, "1000AC": in_b, "1000AD": in_b}
+    assert lookup.kept == {"1000AA", "1000AB"}
+    assert lookup.moved == {"1000AC": (in_a, in_b)}
+
+
+def test_version_2_keeps_the_postcodes_of_version_1():
+    v1, v2 = (P.Lookup(*P.read_partition(STORED / f"partition-v{v}.csv")) for v in (1, 2))
+    _, a, b, _, _ = _two_neighbours()
+    v1.fit_pc6({"1000AA": Counter({a: 6, b: 5}), "1000AB": Counter({a: 5, b: 6})})
+    v2.fit_pc6({"1000AA": Counter({a: 5, b: 6}), "1000AB": Counter({a: 6, b: 5})}, v1.pc6)
+    assert v2.pc6 == v1.pc6 and not v2.moved

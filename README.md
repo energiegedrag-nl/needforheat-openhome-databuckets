@@ -32,7 +32,9 @@ openhome-databuckets mirror --root /srv/buckets
 # or build yourself
 openhome-databuckets population --work work          # AnonyMate's data package, installed
 openhome-databuckets grid                             # grid operator areas
-openhome-databuckets build --population work/anonymate-store/population.parquet --out out/2027-01
+# --previous: the pc6-bucket.csv of the month before, so that postcodes keep their bucket
+openhome-databuckets build --population work/anonymate-store/population.parquet --out out/2027-01 \
+    --previous /srv/buckets/current/pc6-bucket.csv
 openhome-databuckets verify out/2027-01
 openhome-databuckets install out/2027-01 --root /srv/buckets
 ```

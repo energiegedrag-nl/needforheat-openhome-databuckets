@@ -68,7 +68,12 @@ areas of CBS 2025 without generalisation. The rules:
 - equal numbers of dwellings (v1 and v2: 524,997 to 525,252 per bucket).
 
 A postcode (PC6) goes, whole, to the bucket of the cell with most of its dwellings
-(`pc6-bucket.csv`), so an app that knows the postcode knows the bucket without asking. Apps use
+(`pc6-bucket.csv`), so an app that knows the postcode knows the bucket without asking. In later months it keeps that
+bucket for as long as one of its dwellings is in a cell of that bucket, also when another cell has
+more of them by then; only a postcode with no dwelling left there moves. The monthly build reads
+the `pc6-bucket.csv` of the last release for this (`--previous`), starting from 2026-12; the
+manifest (`postcodes`) has the sha256 of that file and how many postcodes were kept or moved. All
+layers, the shadow ones too, follow the bucket of the dwelling. Apps use
 the small `postcode-bucket.json` (manifest key `app_index`, about 290 KB): per PC4 its usual bucket,
 only the PC6s that differ, and the cell table for a map pin. The
 partition does not change from month to month; a cell that is new (houses outside the 236

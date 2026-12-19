@@ -56,6 +56,19 @@ jobs:
           if [ "$MADE" = "$BUILT_FROM" ] && [ "${{ inputs.force }}" != "true" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Postcodes of the last release (they keep their bucket)
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          # any failure stops the build: without this file postcodes could silently move
+          gh release list --limit 50 --json tagName -q '.[].tagName' > tags.txt
+          LAST=$(grep '^buckets-' tags.txt | sort | tail -1 || true)
+          if [ -n "$LAST" ]; then
+            gh release download "$LAST" -p pc6-bucket.csv -D "$RUNNER_TEMP/previous"
+            echo "PREVIOUS_ARG=--previous $RUNNER_TEMP/previous/pc6-bucket.csv" >> "$GITHUB_ENV"
+            echo "postcodes follow $LAST"
+          else
+            echo "no release yet: every postcode to the cell with most of its dwellings"
+          fi
       - name: Population (AnonyMate's data package, installed with AnonyMate)
         if: steps.check.outputs.skip != 'true'
         run: openhome-databuckets population --work "$RUNNER_TEMP/work"
@@ -85,7 +98,7 @@ jobs:
           json.dump({"bronnen": {**m.get("bronnen", {}), "datapakket": m["gemaakt"]}},
                     open("sources.json", "w", encoding="utf-8"))
           PY
-          openhome-databuckets build \
+          openhome-databuckets build $PREVIOUS_ARG \
             --population "$RUNNER_TEMP/work/anonymate-store/population.parquet" \
             --grid "$RUNNER_TEMP/work/netbeheergebieden.geojson" \
             --sources sources.json --month "$MONTH" --out "out/$MONTH" $ROOFS_ARG
