@@ -184,31 +184,56 @@ def _tiles(source: Path | None, version: str, tmp: Path,
 
 
 def make_roofs(out: Path, *, source: Path | None = None, keep: np.ndarray | None = None,
-               version: str = THREEDBAG_VERSION, download=_download, progress=print) -> dict:
+               version: str = THREEDBAG_VERSION, download=_download, progress=print,
+               memory_limit: str = "2GB") -> dict:
     """Write ``out`` (``roofs.parquet``): the roof parts of every building in ``keep`` (all
     when None), sorted by building, the largest part first. A building on two tiles keeps the
-    parts of the first. Returns a small manifest (rows, buildings, version, sha256)."""
+    parts of the first. Returns a small manifest (rows, buildings, version, sha256).
+
+    Memory stays bounded: each tile goes to disk straight away; the de-duplication and sorting at
+    the end is DuckDB's, within ``memory_limit`` (it spills to disk beyond that)."""
+    import duckdb
     keep = None if keep is None else np.unique(np.asarray(keep, dtype=np.int64))
     out.parent.mkdir(parents=True, exist_ok=True)
-    seen: set[int] = set()
-    frames: list[pa.Table] = []
-    with tempfile.TemporaryDirectory() as t:
-        for path, i, n in _tiles(source, version, Path(t), download):
-            df = read_tile(path, keep)
-            if len(df):
-                new = ~df["pand_id__int"].isin(seen)
-                df = df[new]
-                seen.update(df["pand_id__int"].unique().tolist())
-                frames.append(pa.Table.from_pandas(rounded(df), schema=SCHEMA,
-                                                   preserve_index=False))
-            if (i + 1) % 250 == 0 or i + 1 == n:
-                progress(f"roofs: {i + 1:,} / {n:,} tiles, {len(seen):,} buildings")
-    table = pa.concat_tables(frames) if frames else SCHEMA.empty_table()
-    table = table.sort_by([("pand_id__int", "ascending"), ("oppervlak__m2", "descending")])
-    pq.write_table(table, out, compression="zstd", row_group_size=256_000)
-    h = hashlib.sha256(out.read_bytes()).hexdigest()
-    return {"file": out.name, "version": version, "rows": table.num_rows,
-            "buildings": len(seen), "sha256": h,
+    part = out.with_name(out.name + ".part")
+    schema = SCHEMA.append(pa.field("tile", pa.int32()))
+    writer = pq.ParquetWriter(part, schema, compression="zstd")
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            for path, i, n in _tiles(source, version, Path(t), download):
+                df = read_tile(path, keep)
+                if len(df):
+                    df = rounded(df)
+                    df["tile"] = np.int32(i)
+                    writer.write_table(pa.Table.from_pandas(df, schema=schema,
+                                                            preserve_index=False))
+                if (i + 1) % 250 == 0 or i + 1 == n:
+                    progress(f"roofs: {i + 1:,} / {n:,} tiles")
+    finally:
+        writer.close()
+    with tempfile.TemporaryDirectory() as spill:
+        con = duckdb.connect()
+        con.execute(f"SET memory_limit = '{memory_limit}'")
+        con.execute(f"SET temp_directory = '{Path(spill).as_posix()}'")
+        con.execute("SET preserve_insertion_order = false")
+        rows = con.execute(f"""
+            COPY (SELECT pand_id__int, azimut__deg, helling__deg, oppervlak__m2
+                  FROM read_parquet('{part.as_posix()}')
+                  QUALIFY tile = min(tile) OVER (PARTITION BY pand_id__int)
+                  ORDER BY pand_id__int, oppervlak__m2 DESC)
+            TO '{out.as_posix()}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 256000)
+            """).fetchone()[0]
+        buildings = con.execute(f"SELECT count(DISTINCT pand_id__int) FROM "
+                                f"read_parquet('{out.as_posix()}')").fetchone()[0]
+        con.close()
+    part.unlink()
+    h = hashlib.sha256()
+    with open(out, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    progress(f"roofs: {rows:,} roof parts of {buildings:,} buildings")
+    return {"file": out.name, "version": version, "rows": int(rows),
+            "buildings": int(buildings), "sha256": h.hexdigest(),
             "buildings_kept": "with a dwelling" if keep is not None else "all"}
 
 
