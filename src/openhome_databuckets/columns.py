@@ -92,6 +92,16 @@ BUILDINGS: dict[str, str] = {
     **{f"gevelzij_{r}__m2": BAG_3DBAG + "; of which side façade" for r in _ORIENTATIONS},
 }
 
+# one row per roof part of the LoD 2.2 model, for the buildings of the bucket's dwellings
+# (roofs.py); a building has several, the largest first
+ROOFS: dict[str, str] = {
+    "pand_id__int": ID,
+    "azimut__deg": DBAG + "; b3_azimut of the roof part (0 = north, 90 = east), whole degrees",
+    "helling__deg": DBAG + "; b3_hellingshoek of the roof part, 0.1 degree",
+    "oppervlak__m2": DBAG + "; sloped area: the footprint of the roof part divided by the cosine "
+                            "of its slope, 0.1 m²",
+}
+
 EP = "EP-Online (RVO); not openly licensed"
 LABEL: dict[str, str] = {
     "vbo_id__int": ID,
@@ -106,7 +116,7 @@ LABEL: dict[str, str] = {
 LABEL_ONLY = set(LABEL) - {"vbo_id__int"}
 
 LAYERS: dict[str, dict[str, str]] = {
-    "bucket": BUCKET, "inputs": INPUTS, "buildings": BUILDINGS, "label": LABEL,
+    "bucket": BUCKET, "inputs": INPUTS, "buildings": BUILDINGS, "roofs": ROOFS, "label": LABEL,
 }
 # what apps fetch; the rest is the shadow
 APP_LAYERS = ("bucket",)

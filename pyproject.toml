@@ -14,6 +14,7 @@ dependencies = [
     # the population, the data package and the heat signature (EUPL-1.2); pin to a release
     # once the façades are in its data package
     "anonymate @ git+https://github.com/anonymate-nl/anonymate@main",
+    "duckdb>=1.0",    # the 3DBAG tile index (FlatGeobuf, spatial extension), roofs.py
     "h3>=4",
     "numpy>=1.26",
     "pyarrow>=15",

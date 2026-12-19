@@ -1,0 +1,62 @@
+name: roofs
+
+# Once per 3DBAG version (a few times a year): the roof parts of every building with a dwelling,
+# read from all 3DBAG GeoPackage tiles (about 9,000, 20 GB; downloaded one at a time and dropped)
+# and published as release `roofs-<version>` with one file, roofs.parquet, and its manifest.
+# The monthly `buckets` workflow takes the newest of these and writes roofs-NN.parquet per bucket.
+#
+# Which buildings: those of the dwellings in the newest buckets-YYYY-MM release. A building that
+# is new since then has no roof parts until the next run; run this again after a new 3DBAG version.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "3DBAG version, e.g. v20250903 (data.3dbag.nl/<version>/)"
+        required: true
+        default: "v20250903"
+
+permissions:
+  contents: write   # create the release `roofs-<version>`
+
+concurrency:
+  group: roofs
+  cancel-in-progress: false
+
+jobs:
+  roofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - name: The buildings of the newest month
+        run: |
+          LAST=$(gh release list --limit 50 --json tagName -q '.[].tagName' | grep '^buckets-' | sort | tail -1)
+          echo "buildings from $LAST"
+          mkdir -p month
+          gh release download "$LAST" -p 'bucket-*.parquet' -D month
+      - name: Roof parts from every tile
+        run: |
+          openhome-databuckets roofs --version "${{ inputs.version }}" --keep-from month \
+            --out "out/roofs.parquet"
+          ls -l out
+      - name: Publish as release roofs-<version>
+        run: |
+          TAG="roofs-${{ inputs.version }}"
+          python - > notes.md <<'PY'
+          import json
+          m = json.load(open("out/roofs.parquet.json", encoding="utf-8"))
+          print(f"Roof parts of 3DBAG {m['version']}: {m['rows']:,} parts of {m['buildings']:,} "
+                f"buildings ({m['buildings_kept']}).")
+          print()
+          print("Source: 3DBAG (TU Delft and 3DGI, CC BY 4.0; edited extract), layer lod22_2d.")
+          print("Used by the monthly buckets workflow; not meant to be fetched by apps.")
+          PY
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes-file notes.md
+          gh release edit "$TAG" --notes-file notes.md
+          gh release upload "$TAG" out/roofs.parquet out/roofs.parquet.json --clobber

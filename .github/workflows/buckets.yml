@@ -62,6 +62,18 @@ jobs:
       - name: Grid operator areas
         if: steps.check.outputs.skip != 'true'
         run: openhome-databuckets grid --out "$RUNNER_TEMP/work/netbeheergebieden.geojson"
+      - name: Roof parts (newest release roofs-<3DBAG version>, made by the roofs workflow)
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          ROOFS=$(gh release list --limit 50 --json tagName -q '.[].tagName' | grep '^roofs-' | sort | tail -1 || true)
+          if [ -n "$ROOFS" ]; then
+            mkdir -p "$RUNNER_TEMP/work"
+            gh release download "$ROOFS" -p 'roofs.parquet*' -D "$RUNNER_TEMP/work"
+            echo "ROOFS_ARG=--roofs $RUNNER_TEMP/work/roofs.parquet" >> "$GITHUB_ENV"
+            echo "roof parts from $ROOFS"
+          else
+            echo "no roofs-* release yet: the month is built without roof parts"
+          fi
       - name: Build
         if: steps.check.outputs.skip != 'true'
         run: |
@@ -76,7 +88,7 @@ jobs:
           openhome-databuckets build \
             --population "$RUNNER_TEMP/work/anonymate-store/population.parquet" \
             --grid "$RUNNER_TEMP/work/netbeheergebieden.geojson" \
-            --sources sources.json --month "$MONTH" --out "out/$MONTH"
+            --sources sources.json --month "$MONTH" --out "out/$MONTH" $ROOFS_ARG
           openhome-databuckets verify "out/$MONTH"
           ls -l "out/$MONTH"
       - name: Publish as release buckets-YYYY-MM
