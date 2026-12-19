@@ -39,6 +39,7 @@ source):
 | `bucket-NN.parquet` | yes | address and location, grid operator, construction year, usable area, dwelling type from the building's shape, dwellings in the building, roof areas, storeys, height, and the results: H, C, Asol, Ainf, qv10 and the formulas |
 | `inputs-NN.parquet` | no (shadow) | per dwelling every input and intermediate value of the signature |
 | `buildings-NN.parquet` | no (shadow) | per building the 3DBAG figures, neighbours and exposed façades per orientation |
+| `roofs-NN.parquet` | no (shadow) | per building every roof part of the 3DBAG LoD 2.2 model: orientation, slope and sloped area, for solar panels (see [Roof parts](#roof-parts)) |
 | `label-NN.parquet` | no | only with the [label switch](label-switch.md) on |
 
 Plus `manifest.json` (every file with size and sha256, the sources and their dates, the partition,
@@ -100,8 +101,25 @@ year). The buckets follow that run once a month.
 The server side (nginx without access log, the mirror timer) is in
 [needforheat-server-configuration](https://github.com/energiegedrag-nl/needforheat-server-configuration).
 
+## Roof parts
+
+`roofs.py` reads the layer `lod22_2d` of every 3DBAG GeoPackage tile: one row per roof part, with
+`b3_azimut` (0 = north, 90 = east), `b3_hellingshoek` (slope) and the footprint of the part. The
+sloped area is the footprint divided by the cosine of the slope; on three buildings that was
+within 0.5 % of the roof surfaces of the LoD 2.2 geometry the 3DBAG API serves. Orientation in
+whole degrees, slope and area to 0.1.
+
+The roof parts change only with a new 3DBAG version, so they are not made every month. The
+workflow `roofs.yml` (run by hand with the 3DBAG version) reads all tiles, one at a time without
+keeping them, for the buildings of the dwellings in the newest month, and publishes `roofs.parquet`
+as release `roofs-<version>`. The monthly workflow takes the newest `roofs-*` release and writes
+`roofs-NN.parquet` for the buildings of each bucket; without such a release the month is built
+without roof parts. A building new since the last `roofs` run has no roof parts until the next.
+
+Locally, from a copy of the tiles: `openhome-databuckets roofs --tiles <folder> --keep-from
+<month>`.
+
 ## Not yet
 
 - [Urban heat island](urban-heat-island.md): not applied.
-- Roof planes per roof part (orientation, slope, area) for solar panels: a later AnonyMate step.
 - The campaign formulas themselves (`formulas.py` has the mechanism, none are moved yet).

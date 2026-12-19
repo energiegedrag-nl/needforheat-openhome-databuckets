@@ -40,6 +40,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sources", type=Path, help="AnonyMate's manifest.json, for the source dates")
     p.add_argument("--month")
     p.add_argument("--batch-rows", type=int, default=100_000)
+    p.add_argument("--roofs", type=Path,
+                   help="roofs.parquet (release roofs-<version>): adds roofs-NN.parquet")
+
+    p = sub.add_parser("roofs", help="the roof parts per building from the 3DBAG tiles (once "
+                                     "per 3DBAG version)")
+    p.add_argument("--out", type=Path, default=Path("work/roofs.parquet"))
+    p.add_argument("--tiles", type=Path,
+                   help="a folder of 3DBAG GeoPackage tiles (*.gpkg or *.gpkg.gz); without it "
+                        "every tile is downloaded and dropped after reading")
+    p.add_argument("--keep-from", type=Path,
+                   help="a built or mirrored month: only the buildings of its dwellings")
+    p.add_argument("--version", default=None, help="3DBAG version (default: the one in roofs.py)")
 
     p = sub.add_parser("verify", help="check a month against its manifest")
     p.add_argument("dir", type=Path)
@@ -78,9 +90,16 @@ def main(argv: list[str] | None = None) -> int:
             sources = json.loads(a.sources.read_text(encoding="utf-8")).get("bronnen")
         m = build(a.population, a.out, partition_path=a.partition, grid_path=a.grid,
                   previous_pc6=a.previous,
-                  sources=sources, month=a.month, batch_rows=a.batch_rows)
+                  sources=sources, month=a.month, batch_rows=a.batch_rows, roofs_path=a.roofs)
         print(json.dumps({k: m[k] for k in ("month", "dwellings", "label_switch",
                                             "layer_size_bytes")}, indent=2))
+    elif a.cmd == "roofs":
+        from . import roofs as rf
+        keep = rf.buildings_of_buckets(a.keep_from) if a.keep_from else None
+        info = rf.make_roofs(a.out, source=a.tiles, keep=keep,
+                             version=a.version or rf.THREEDBAG_VERSION)
+        Path(str(a.out) + ".json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+        print(json.dumps(info, indent=2))
     elif a.cmd == "verify":
         from .publish import verify
         m = verify(a.dir)

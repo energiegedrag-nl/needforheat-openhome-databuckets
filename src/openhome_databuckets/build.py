@@ -290,8 +290,13 @@ def _finish(parts: list[Path], dest: Path, layer: str) -> int:
 def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: Path,
           previous_pc6: Path | None = None,
           sources: dict | None = None, month: str | None = None, batch_rows: int = 100_000,
-          with_label: bool | None = None, progress=print) -> dict:
-    """Write the bucket files of one month into ``out_dir`` (``out_dir`` must not exist)."""
+          with_label: bool | None = None, roofs_path: Path | None = None,
+          progress=print) -> dict:
+    """Write the bucket files of one month into ``out_dir`` (``out_dir`` must not exist).
+
+    With ``roofs_path`` (``roofs.parquet`` of :mod:`.roofs`, release ``roofs-<version>``) also
+    ``roofs-NN.parquet``: the roof parts of the buildings of each bucket's dwellings.
+    """
     with_label = label_switch() if with_label is None else with_label
     if out_dir.exists():
         raise FileExistsError(f"{out_dir} exists already")
@@ -354,6 +359,21 @@ def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: P
         by_layer[layer].append(dest)
         files[dest.name] = {"rows": n}
     shutil.rmtree(work)
+    roofs_info = None
+    if roofs_path is not None:
+        from . import roofs as rf
+        roofs_info = json.loads(Path(str(roofs_path) + ".json").read_text(encoding="utf-8")) \
+            if Path(str(roofs_path) + ".json").exists() else {}
+        for dest in list(by_layer["bucket"]):
+            b = int(dest.stem.split("-")[1])
+            ids = pq.read_table(dest, columns=["pand_id__int"]).column(0).drop_null().to_numpy()
+            table = rf.roofs_for(roofs_path, ids).replace_schema_metadata(None)
+            cols.check_layer("roofs", table.column_names)
+            rdest = out_dir / f"roofs-{b:02d}.parquet"
+            pq.write_table(table, rdest, compression="zstd", row_group_size=64_000)
+            by_layer["roofs"].append(rdest)
+            files[rdest.name] = {"rows": table.num_rows}
+        progress(f"roofs: {sum(files[p.name]['rows'] for p in by_layer['roofs']):,} roof parts")
 
     sizes = {layer: pad.pad_layer(paths) for layer, paths in by_layer.items()}
     for layer, paths in by_layer.items():
@@ -394,7 +414,9 @@ def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: P
                       "facades_per_orientation": has_facades,
                       "urban_heat_island": "not applied (see docs/urban-heat-island.md)"},
         "formulas": [{"name": f.name, "version": f.version} for f in formulas.FORMULAS],
-        "sources": {**(sources or {}), "netbeheergebieden_elektriciteit": grid.version},
+        "sources": {**(sources or {}), "netbeheergebieden_elektriciteit": grid.version,
+                    **({"3dbag_roofs": roofs_info.get("version", "unknown")}
+                       if roofs_info is not None else {})},
         "app_layers": list(cols.APP_LAYERS),
         "app_index": INDEX_FILE,
         "layer_size_bytes": sizes,

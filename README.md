@@ -12,7 +12,8 @@ uploads only those. The server learns "one of 16", no source learns anything.
 - **What is in it:** address and location, the electricity grid operator, construction year,
   usable area, dwelling type from the building's shape, roof areas, and the heat signature
   (H, C, Asol, Ainf, qv10). A shadow bucket, not fetched by apps, holds every input of the
-  computation for researchers. See [docs/design.md](docs/design.md).
+  computation for researchers, and the roof parts of every building (orientation, slope, area,
+  read from the 3DBAG directly) for solar panels. See [docs/design.md](docs/design.md).
 - **Where it comes from:** [AnonyMate](https://github.com/anonymate-nl/anonymate)'s monthly
   population of BAG and 3DBAG, and its heat signature code (the same code the app's signature is
   tested against). No EP-Online data: see [the label switch](docs/label-switch.md).
