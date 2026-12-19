@@ -20,6 +20,8 @@ import shutil
 import sqlite3
 import struct
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Callable, Iterator
@@ -154,9 +156,21 @@ def tile_urls(version: str = THREEDBAG_VERSION) -> list[str]:
     return list(idx["cj_download"].str.replace(r"\.city\.json\.gz$", ".gpkg.gz", regex=True))
 
 
-def _download(url: str, dest: Path) -> None:
-    with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
-        shutil.copyfileobj(r, f)
+RETRIES = 6            # a reset connection now and then is normal over 9,000 downloads
+PARALLEL = 4           # tiles downloaded ahead while one is read
+
+
+def _download(url: str, dest: Path, *, retries: int = RETRIES, wait=time.sleep) -> None:
+    """Download ``url`` to ``dest``, trying again after a network error (5, 10, 20... s)."""
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f)
+            return
+        except (OSError, urllib.error.URLError):
+            if attempt == retries - 1:
+                raise
+            wait(5 * 2 ** attempt)
 
 
 def _tiles(source: Path | None, version: str, tmp: Path,
@@ -174,13 +188,25 @@ def _tiles(source: Path | None, version: str, tmp: Path,
             else:
                 yield f, i, len(files)
         return
+    from concurrent.futures import ThreadPoolExecutor
     urls = tile_urls(version)
-    gz = tmp / "tile.gpkg.gz"
-    for i, url in enumerate(urls):
-        download(url, gz)
-        with gzip.open(gz) as src, open(g, "wb") as dst:
-            shutil.copyfileobj(src, dst)
-        yield g, i, len(urls)
+
+    def fetch(i: int) -> Path:
+        gz = tmp / f"tile-{i}.gpkg.gz"
+        download(urls[i], gz)
+        return gz
+
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        ahead = {i: pool.submit(fetch, i) for i in range(min(PARALLEL * 2, len(urls)))}
+        for i in range(len(urls)):
+            gz = ahead.pop(i).result()
+            nxt = i + PARALLEL * 2
+            if nxt < len(urls):
+                ahead[nxt] = pool.submit(fetch, nxt)
+            with gzip.open(gz) as src, open(g, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            gz.unlink()
+            yield g, i, len(urls)
 
 
 def make_roofs(out: Path, *, source: Path | None = None, keep: np.ndarray | None = None,

@@ -123,3 +123,46 @@ def test_a_month_with_roofs_has_them_per_bucket(setup, tmp_path):
     total = sum(pq.read_metadata(f).num_rows for f in files)
     assert total == 300
     assert "roofs" not in m["app_layers"]
+
+
+def test_a_reset_connection_is_tried_again(tmp_path, monkeypatch):
+    calls = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=-1):
+            data, self.data = getattr(self, "data", b"tile"), b""
+            return data
+
+    def urlopen(url, timeout):
+        calls.append(url)
+        if len(calls) < 3:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return Answer()
+    monkeypatch.setattr(R.urllib.request, "urlopen", urlopen)
+    waits = []
+    R._download("u/a", tmp_path / "a.gz", wait=waits.append)
+    assert (tmp_path / "a.gz").read_bytes() == b"tile"
+    assert len(calls) == 3 and waits == [5, 10]
+    calls.clear()
+    with pytest.raises(ConnectionResetError):
+        R._download("u/b", tmp_path / "b.gz", retries=2, wait=waits.append)
+
+
+def test_downloads_ahead_keep_the_tile_order(tmp_path, monkeypatch):
+    make_tile(tmp_path / "a.gpkg", [p for p in PARTS if p[0] == PITCHED])
+    make_tile(tmp_path / "b.gpkg", [p for p in PARTS if p[0] == FLAT])
+    data = {"u/a": gzip.compress((tmp_path / "a.gpkg").read_bytes()),
+            "u/b": gzip.compress((tmp_path / "b.gpkg").read_bytes())}
+    urls = ["u/b", "u/a"] * 6                        # more tiles than are fetched ahead
+    monkeypatch.setattr(R, "tile_urls", lambda version: urls)
+    R.make_roofs(tmp_path / "r.parquet", download=lambda u, d: d.write_bytes(data[u]),
+                 progress=lambda _: None)
+    d = pd.read_parquet(tmp_path / "r.parquet")
+    # FLAT and PITCHED once each, from their first tile
+    assert sorted(set(d.pand_id__int)) == sorted({FLAT, PITCHED}) and len(d) == 4
