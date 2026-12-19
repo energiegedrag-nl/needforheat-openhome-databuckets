@@ -159,3 +159,50 @@ def test_every_postcode_finds_its_bucket_through_the_app_index(setup):
             if pc:
                 assert bucket_from_index(index, pc) == nn, pc
     assert len(index["cells"]) == sum(1 for _ in open(part, encoding="utf-8")) - 1
+
+
+def test_the_next_month_keeps_the_buckets_of_the_month_before(setup):
+    """Postcodes over two cells, whose majority shifts between the months."""
+    import h3
+    from openhome_databuckets.partition import RESOLUTION, read_partition, read_pc6
+    pop, part, grid, tmp = setup
+    assign, _ = read_partition(part)
+    df = pd.read_parquet(pop)
+    cell_col = f"h3_r{RESOLUTION}__str"
+    cells = [h3.latlng_to_cell(a, o, RESOLUTION) for a, o in zip(df["lat__degN"], df["lon__degE"])]
+    first = pd.Series(cells).value_counts().index
+    a = first[0]
+    b = next(c for c in first if assign[c] != assign[a])
+
+    def month(name, n_in_a, previous):
+        d = df.copy()
+        rows = d.index[:10]
+        d.loc[rows, "postcode6__str"] = "1234ZZ"
+        for i, r in enumerate(rows):
+            c = a if i < n_in_a else b
+            d.loc[r, ["lat__degN", "lon__degE"]] = h3.cell_to_latlng(c)
+            if cell_col in d:
+                d.loc[r, cell_col] = c
+        path = tmp / f"{name}.parquet"
+        d.to_parquet(path, index=False)
+        out = tmp / "months" / name
+        m = B.build(path, out, partition_path=part, grid_path=grid, month=name, batch_rows=300,
+                    with_label=False, previous_pc6=previous, progress=lambda _: None)
+        publish.verify(out)
+        return m, out / "pc6-bucket.csv"
+
+    m1, f1 = month("2026-12", 7, None)
+    m2, f2 = month("2027-01", 3, f1)
+    _, alone = month("2027-02", 3, None)
+    assert read_pc6(f1)["1234ZZ"] == assign[a]
+    assert read_pc6(f2) == read_pc6(f1)
+    assert read_pc6(alone)["1234ZZ"] == assign[b]           # without the month before it moves
+    assert m1["postcodes"]["previous_sha256"] is None
+    assert m2["postcodes"] == {"previous_sha256": m1["files"]["pc6-bucket.csv"]["sha256"],
+                               "kept_against_majority": 1, "moved": 0}
+    # every layer follows: the ten dwellings are in the files of that bucket
+    nn = f"{assign[a]:02d}"
+    ids = set(df["vbo_id__str"][:10].astype("int64"))
+    for layer in ("bucket", "inputs"):
+        t = pq.read_table(f2.parent / f"{layer}-{nn}.parquet").to_pandas()
+        assert ids <= set(t["vbo_id__int"].astype("int64")), layer

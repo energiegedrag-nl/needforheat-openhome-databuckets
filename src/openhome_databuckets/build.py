@@ -32,6 +32,7 @@ from .config import LABEL_SWITCH_ENV, label_switch
 from .util import sha256_file
 from .gridoperator import GridOperators
 from .partition import RESOLUTION, Lookup, cells_from_counts, make_partition, read_partition
+from .partition import read_pc6
 from .partition import report as partition_report
 from .partition import write_partition, LANDSDEEL
 
@@ -287,6 +288,7 @@ def _finish(parts: list[Path], dest: Path, layer: str) -> int:
 
 
 def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: Path,
+          previous_pc6: Path | None = None,
           sources: dict | None = None, month: str | None = None, batch_rows: int = 100_000,
           with_label: bool | None = None, progress=print) -> dict:
     """Write the bucket files of one month into ``out_dir`` (``out_dir`` must not exist)."""
@@ -301,7 +303,12 @@ def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: P
     assign, created = read_partition(partition_path)
     lookup = Lookup(assign, created)
     _, _, pc6_cells = count(population, batch_rows)
-    lookup.fit_pc6(pc6_cells)
+    if previous_pc6 is None:
+        progress("warning: no pc6-bucket.csv of the month before; a postcode in two cells can get "
+                 "another bucket than it had")
+    lookup.fit_pc6(pc6_cells, read_pc6(previous_pc6) if previous_pc6 else None)
+    progress(f"postcodes: {len(lookup.pc6):,}; kept in the bucket they had though another cell "
+             f"has more of their dwellings: {len(lookup.kept)}; moved: {len(lookup.moved)}")
     grid = GridOperators.from_file(grid_path)
 
     schema_names = set(pq.read_schema(population).names)
@@ -378,6 +385,9 @@ def build(population: Path, out_dir: Path, *, partition_path: Path, grid_path: P
                       "new_cells": sorted(lookup.new_cells),
                       "note": ("cells not in the partition went to the smallest bucket; "
                                "a new partition version is due") if lookup.new_cells else None},
+        # the month before that the postcodes follow: the sha256 of its pc6-bucket.csv
+        "postcodes": {"previous_sha256": sha256_file(previous_pc6) if previous_pc6 else None,
+                      "kept_against_majority": len(lookup.kept), "moved": len(lookup.moved)},
         "label_switch": bool(with_label),
         "signature": {"method": SIGNATURE_METHOD, "with_label": False,
                       "computed_with": f"anonymate {anonymate_version()}",

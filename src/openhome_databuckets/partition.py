@@ -2,8 +2,8 @@
 
 A bucket is the unit an app fetches: always a whole bucket, so the server only learns "one of
 the N". The partition is made once, from the dwelling counts per cell, and stored with a version
-number (``partition/partition-v2.csv``); it does not change from month to month, so the same
-address always asks for the same file.
+number (``partition/partition-v2.csv``); it does not change from month to month, and a
+postcode keeps its bucket (below), so the same address keeps asking for the same file.
 
 Version 2 is version 1 plus the cells with land but without dwellings (see :mod:`.landcells`).
 
@@ -22,7 +22,10 @@ then swap cells between buckets as long as that lowers the penalty. Everything i
 the same counts give the same table.
 
 A postcode (PC6) can straddle two cells. It goes, whole, to the bucket of the cell that holds most
-of its dwellings, so an app that knows the postcode knows the bucket without asking anything.
+of its dwellings, so an app that knows the postcode knows the bucket without asking anything. After
+that it keeps the bucket of the month before for as long as one of its dwellings is still in a cell
+of that bucket, also when another cell has more of them by then: a few new or demolished houses do
+not move a postcode (:meth:`Lookup.fit_pc6`).
 """
 from __future__ import annotations
 
@@ -149,6 +152,15 @@ def read_partition(path: Path) -> tuple[dict[str, int], dict[str, int]]:
     return assign, counts
 
 
+def read_pc6(path: Path) -> dict[str, int]:
+    """Postcode -> bucket, from the ``pc6-bucket.csv`` of a built month."""
+    with open(path, encoding="utf-8", newline="") as f:
+        out = {row["postcode6"]: int(row["bucket"]) for row in csv.DictReader(f)}
+    if not out:
+        raise ValueError(f"{path}: no postcodes")
+    return out
+
+
 class Lookup:
     """Bucket of a dwelling, from its postcode (PC6) or, without one, its cell.
 
@@ -167,6 +179,8 @@ class Lookup:
         self.n = n
         self.new_cells: set[str] = set()
         self.pc6: dict[str, int] = {}
+        self.kept: set[str] = set()                     # kept, though another cell has more
+        self.moved: dict[str, tuple[int, int]] = {}     # postcode -> (bucket before, bucket now)
 
     def cell_bucket(self, cell: str) -> int:
         b = self.assign.get(cell)
@@ -175,12 +189,27 @@ class Lookup:
             return self.smallest
         return b
 
-    def fit_pc6(self, pc6_cells: dict[str, Counter]) -> None:
-        """Every postcode to the bucket of the cell with most of its dwellings (ties: the
-        lowest cell id, so the result does not depend on the reading order)."""
+    def fit_pc6(self, pc6_cells: dict[str, Counter],
+                previous: dict[str, int] | None = None) -> None:
+        """Every postcode to one bucket.
+
+        A postcode in ``previous`` (the month before, :func:`read_pc6`) keeps that bucket while at
+        least one of its dwellings is in a cell of it. Otherwise: the bucket of the cell with most
+        of its dwellings (ties: the lowest cell id, so the result does not depend on the reading
+        order). Neighbouring cells never share a bucket, so the bucket tells which cell it was.
+        """
+        previous = previous or {}
         for pc6, counter in pc6_cells.items():
-            cell = min(counter, key=lambda c: (-counter[c], c))
-            self.pc6[pc6] = self.cell_bucket(cell)
+            before = previous.get(pc6)
+            most = self.cell_bucket(min(counter, key=lambda c: (-counter[c], c)))
+            if before is None or before == most:
+                self.pc6[pc6] = most
+            elif any(self.cell_bucket(c) == before for c in counter):
+                self.pc6[pc6] = before
+                self.kept.add(pc6)
+            else:
+                self.pc6[pc6] = most
+                self.moved[pc6] = (before, most)
 
     def bucket(self, pc6: str | None, cell: str) -> int:
         if pc6 and pc6 in self.pc6:
