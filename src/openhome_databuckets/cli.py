@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--population", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--partition", type=Path, default=DEFAULT_PARTITION)
+    p.add_argument("--previous", type=Path,
+                   help="pc6-bucket.csv of the month before: postcodes keep their bucket")
     p.add_argument("--grid", type=Path, default=Path("work/netbeheergebieden.geojson"))
     p.add_argument("--sources", type=Path, help="AnonyMate's manifest.json, for the source dates")
     p.add_argument("--month")
@@ -75,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.sources:
             sources = json.loads(a.sources.read_text(encoding="utf-8")).get("bronnen")
         m = build(a.population, a.out, partition_path=a.partition, grid_path=a.grid,
+                  previous_pc6=a.previous,
                   sources=sources, month=a.month, batch_rows=a.batch_rows)
         print(json.dumps({k: m[k] for k in ("month", "dwellings", "label_switch",
                                             "layer_size_bytes")}, indent=2))
